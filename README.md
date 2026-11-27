@@ -263,15 +263,15 @@ CustomLog ${APACHE_LOG_DIR}/icalsync_access.log combined env=icalsync
 **3. Give the Streamlit user read access.** On Debian and Ubuntu, logs belong to the `adm` group: `sudo usermod -aG adm <user>`, then restart Streamlit.
 
 The page shows:
-- **Per user**: last access, subscription polls, viewer visits, the calendar apps in use, failed requests and the last network. Users with an active token and no requests in the selected range are listed in a warning.
+- **Per user**: last access, subscription polls, viewer visits, the calendar apps in use, failed requests and the last IP address and network. Users with an active token and no requests in the selected range are listed in a warning.
 - **Requests per day**, stacked by user, plus a breakdown by client and by request type.
-- **Requests by user**: the latest requests of one user, with status and user agent.
+- **Requests by user**: the latest requests of one user, with status, IP address, network and user agent.
 - **Unknown tokens**: requests for tokens that are not in `user_tokens.txt`, usually removed users whose calendar app still polls. Only the first 8 characters of these tokens are shown.
 
 Keep in mind:
 - **A request is a poll, not someone looking.** Calendar apps refresh subscriptions on their own schedule: Google Calendar every 8 to 24 hours from Google's servers (so the address is Google's, not the user's), and Apple and Outlook from each device.
 - **The viewer page loads the `.ics` file too.** Those requests are recognised by their `Referer` and hidden by default, so each viewer visit counts once. A toggle on the page includes them.
-- **Privacy:** IP addresses are personal data. The page shows only the network part (IPv4 `/24`, IPv6 `/48`) and stores nothing. How long the full addresses are kept depends on the web server's log rotation.
+- **Privacy:** IP addresses are personal data. The page shows them in full, next to the network part (IPv4 `/24`, IPv6 `/48`), so keep the Streamlit app behind authentication. The page stores nothing itself; how long the addresses are kept depends on the web server's log rotation.
 
 ### Automation of Expired Token Cleanup
 

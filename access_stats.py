@@ -37,7 +37,7 @@ KIND_SUBSCRIPTION = 'subscription'  # a calendar app polling <token>.ics
 KIND_VIEWER_PAGE = 'viewer page'    # someone opening <token>.html
 KIND_VIEWER_DATA = 'viewer data'    # the viewer page loading <token>.ics
 
-Hit = namedtuple('Hit', 'time token username kind status client ip agent')
+Hit = namedtuple('Hit', 'time token username kind status client addr network agent')
 
 # Checked in order; the first match wins. Browsers come last because almost
 # every client puts "Mozilla" somewhere in its user agent.
@@ -63,6 +63,17 @@ def classify_client(agent):
         if any(needle in text for needle in needles):
             return name
     return 'Other'
+
+
+def normalize_ip(addr):
+    """The address as written in the log, with IPv4-mapped IPv6 (::ffff:1.2.3.4) shown as IPv4."""
+    try:
+        ip = ipaddress.ip_address(addr)
+    except ValueError:
+        return addr
+    if ip.version == 6 and ip.ipv4_mapped:
+        ip = ip.ipv4_mapped
+    return str(ip)
 
 
 def anonymize_ip(addr):
@@ -137,7 +148,8 @@ def parse_line(line, token_users):
     agent = match.group('agent') or ''
     username = token_users.get(token, ('', ''))[0]
     return Hit(time, token, username, kind, int(match.group('status')),
-               classify_client(agent), anonymize_ip(match.group('addr')), agent)
+               classify_client(agent), normalize_ip(match.group('addr')),
+               anonymize_ip(match.group('addr')), agent)
 
 
 def log_files(path):

@@ -82,10 +82,12 @@ def _file_signature(paths):
 
 
 @st.cache_data(show_spinner="Reading the access log…", max_entries=8)
-def load_hits(path, days, signature, tokens_mtime):
-    # `signature` and `tokens_mtime` are unused in the body but are part of the
-    # cache key, so a write to the log or user_tokens.txt reloads. Their names must
-    # not start with "_": st.cache_data leaves such arguments out of the key.
+def load_hits(path, days, signature, tokens_mtime, columns):
+    # `signature`, `tokens_mtime` and `columns` are unused in the body but are part
+    # of the cache key, so a write to the log or user_tokens.txt reloads, and so does
+    # a change to the Hit fields in access_stats.py (the key only covers this file's
+    # code). Their names must not start with "_": st.cache_data leaves such
+    # arguments out of the key.
     token_users = access_stats.load_token_users(TOKENS_FILE)
     since = datetime.now(timezone.utc) - timedelta(days=days) if days else None
     hits, errors = access_stats.read_hits(path, token_users, since)
@@ -113,7 +115,8 @@ with col_viewer:
     )
 
 tokens_mtime = os.path.getmtime(TOKENS_FILE) if os.path.exists(TOKENS_FILE) else None
-hits, read_errors = load_hits(log_path, RANGES[range_label], _file_signature(files), tokens_mtime)
+hits, read_errors = load_hits(log_path, RANGES[range_label], _file_signature(files), tokens_mtime,
+                              access_stats.Hit._fields)
 for message in read_errors:
     st.error(f"Could not read {message}")
 if read_errors and any('Permission denied' in m for m in read_errors):
@@ -179,7 +182,8 @@ for token, (username, expiration) in token_users.items():
         'Viewer visits': int((mine['kind'] == access_stats.KIND_VIEWER_PAGE).sum()) if not mine.empty else 0,
         'Clients': ', '.join(sorted(set(subs['client']))) if not subs.empty else '',
         'Failed': int((mine['status'] >= 400).sum()) if not mine.empty else 0,
-        'Last network': latest['ip'] if latest is not None else '',
+        'Last IP': latest['addr'] if latest is not None else '',
+        'Last network': latest['network'] if latest is not None else '',
     })
 
 if rows:
@@ -191,6 +195,7 @@ if rows:
         column_config={
             'Last access': st.column_config.DatetimeColumn('Last access', format='YYYY-MM-DD HH:mm'),
             'Failed': st.column_config.NumberColumn('Failed', help='Requests answered with a 4xx/5xx status'),
+            'Last IP': st.column_config.TextColumn('Last IP', help='Client address of the latest request'),
             'Last network': st.column_config.TextColumn(
                 'Last network', help='Address with the host part removed (IPv4 /24, IPv6 /48)'),
         },
@@ -252,7 +257,7 @@ choices = sorted(set(hits['username']), key=lambda name: (name == UNKNOWN_USER, 
 chosen = st.selectbox("User", choices)
 recent = hits[hits['username'] == chosen].sort_values('time', ascending=False).head(500)
 st.dataframe(
-    recent[['time', 'kind', 'status', 'client', 'ip', 'agent']],
+    recent[['time', 'kind', 'status', 'client', 'addr', 'network', 'agent']],
     hide_index=True,
     width="stretch",
     column_config={
@@ -260,7 +265,8 @@ st.dataframe(
         'kind': 'Type',
         'status': 'Status',
         'client': 'Client',
-        'ip': st.column_config.TextColumn('Network', help='Address with the host part removed'),
+        'addr': 'IP',
+        'network': st.column_config.TextColumn('Network', help='Address with the host part removed'),
         'agent': 'User agent',
     },
 )
