@@ -14,6 +14,7 @@ iCalSyncHub is a lightweight Python tool with a Streamlit web interface that mer
 - **Settings Page**: A dedicated Streamlit page for editing every `config.ini` setting from the browser — output paths, sync schedule, event handling, logging, and the event colour map — and the calendar sources in `calendar_urls.txt`, with validation before anything is written. The comments in both files are preserved on save.
 - **Raw Calendar Output**: Alongside the merged calendar, a `filename_raw` copy is written in which every event keeps its original `SUMMARY`, i.e. the per-URL custom summaries are not applied.
 - **Sync Health Dashboard**: A dedicated Streamlit page showing per-source fetch status (success/failure, response time, event count), summary metrics, failure alerts, and sync history charts (duration, events, source status over time).
+- **Access Log**: A Streamlit page that reads the web server's access log and shows, per user, when their calendar was last fetched, how often, and from which app (Google Calendar, Apple Calendar, Outlook, browser, …). It also lists active users who never fetched it and removed tokens that something still polls. See [Access log](#access-log).
 - **Error Handling**: Resilient to network errors or invalid calendar formats.
 
 ## Token Management
@@ -228,10 +229,49 @@ By default, the Streamlit app will be available at [http://localhost:8501](http:
 - **Ensure Links for All Users**: A bulk button recreates all missing `.ics` symlinks and `.html` viewer pages in one step.
 - **Settings** (separate page): Edit the whole of `config.ini` — output directory, domain, calendar filenames, sync interval and retry behaviour, detail and date-range options, logging, and the `[colors]` map — from the browser. The **Calendar sources** tab edits `calendar_urls.txt`: add, remove or relabel calendars, or untick **On** to keep a source in the file without syncing it (it is written as a commented-out `#<url>` line, as you would do by hand). Each source keeps its `# Name` heading line, and the URLs are validated (`http(s)://`, no spaces or `#`, no duplicates). The sync re-reads the file on every cycle, so changes apply on the next one. Calendar URLs often embed a secret key, so keep the Streamlit app behind authentication. Input is validated before saving (for example, the raw calendar filename may not collide with the merged or anonymized file), comments in `config.ini` are kept intact, and settings the page does not expose are left untouched. Changes are picked up on the next sync cycle.
 - **Sync Health Dashboard** (second page): Displays per-source fetch status (green/red indicators, response time, event count, errors), summary metrics (last sync time, duration, total events, OK/failed sources), failure alerts, and sync history charts with tabs for duration, event count, and source status over time. Data is recorded automatically in `sync_status.json` after each sync cycle.
+- **Access Log** (separate page): Per-user access statistics read from the web server's access log. See [Access log](#access-log).
 - All token creation, deletion, and expiry/detail changes are logged to the main log file, including username, token, and relevant details.
 
 **Note:**
 - All token-based `.ics` links point to the merged calendar file for users at the global detail level; users at a lower level are routed to that level's companion file (`<filename>_title.ics`, `<filename>_anon.ics`).
+
+### Access log
+
+iCalSyncHub does not serve the calendar files itself: the web server hands out `<token>.ics` and `<token>.html` as static files. Because the token is in the file name, the web server's access log already records who fetched what. The **Access Log** page reads that log and maps each token to its user from `user_tokens.txt`.
+
+**1. Log calendar requests to a file of their own** in the standard *combined* format, which is the nginx and Apache default. Pointing the page at the server's main access log also works, but that file is larger to read.
+
+nginx, inside the `server` block that serves `output_path`:
+
+```nginx
+location ~ "[A-Za-z0-9_-]{16,}\.(ics|html)$" {
+    access_log /var/log/nginx/icalsync_access.log combined;
+}
+```
+
+If the server already has a regex `location` that matches `.ics` files (e.g. to set a `Content-Type`), add the `access_log` line there instead, because nginx uses only the first regex location that matches.
+
+Apache:
+
+```apache
+SetEnvIf Request_URI "[A-Za-z0-9_-]{16,}\.(ics|html)$" icalsync
+CustomLog ${APACHE_LOG_DIR}/icalsync_access.log combined env=icalsync
+```
+
+**2. Set `access_log_path`** to that file, in `config.ini` or under **Logging** on the Settings page. Rotated files next to it (`.1`, `.2.gz`, …) are read as well, so the page can cover as much history as logrotate keeps.
+
+**3. Give the Streamlit user read access.** On Debian and Ubuntu, logs belong to the `adm` group: `sudo usermod -aG adm <user>`, then restart Streamlit.
+
+The page shows:
+- **Per user**: last access, subscription polls, viewer visits, the calendar apps in use, failed requests and the last network. Users with an active token and no requests in the selected range are listed in a warning.
+- **Requests per day**, stacked by user, plus a breakdown by client and by request type.
+- **Requests by user**: the latest requests of one user, with status and user agent.
+- **Unknown tokens**: requests for tokens that are not in `user_tokens.txt`, usually removed users whose calendar app still polls. Only the first 8 characters of these tokens are shown.
+
+Keep in mind:
+- **A request is a poll, not someone looking.** Calendar apps refresh subscriptions on their own schedule: Google Calendar every 8 to 24 hours from Google's servers (so the address is Google's, not the user's), and Apple and Outlook from each device.
+- **The viewer page loads the `.ics` file too.** Those requests are recognised by their `Referer` and hidden by default, so each viewer visit counts once. A toggle on the page includes them.
+- **Privacy:** IP addresses are personal data. The page shows only the network part (IPv4 `/24`, IPv6 `/48`) and stores nothing. How long the full addresses are kept depends on the web server's log rotation.
 
 ### Automation of Expired Token Cleanup
 
@@ -268,6 +308,7 @@ The `config.ini` file contains the following settings:
 - **`log_file`**: File path for the log output. Default is `icalsynchub.log`. Logs will be rotated if a file path is provided.
 - **`max_log_file_size`**: Maximum size of a single log file in MB before rotation. Default is `10`.
 - **`log_backup_count`**: Number of backup log files to keep after rotation. Default is `5`.
+- **`access_log_path`**: Optional. The web server's access log (combined format) read by the Access Log page. Leave it blank to turn the page off. See [Access log](#access-log).
 
 The `[colors]` section allows optional per-summary event color mappings for the HTML viewer:
 

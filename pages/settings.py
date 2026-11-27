@@ -255,6 +255,11 @@ with st.form("settings_form"):
                 "Rotated files to keep", min_value=0, max_value=100,
                 value=int_of('log_backup_count', 5),
             )
+        access_log_path = st.text_input(
+            "Access log file",
+            value=text_of('access_log_path', ''),
+            help="The web server's access log (combined format) for the Access Log page. Leave blank to turn it off.",
+        )
 
     with tab_colors:
         st.caption(
@@ -287,6 +292,7 @@ if submitted:
     filename = filename.strip()
     filename_raw = filename_raw.strip()
     log_file = log_file.strip()
+    access_log_path = access_log_path.strip()
 
     if not output_path:
         errors.append("Output directory must not be empty.")
@@ -324,6 +330,14 @@ if submitted:
             errors.append("A log file is required for the selected log destination.")
         elif os.path.isdir(log_file):
             errors.append(f"Log file `{log_file}` is a directory.")
+
+    if access_log_path:
+        if os.path.isdir(access_log_path):
+            errors.append(f"Access log file `{access_log_path}` is a directory.")
+        elif not os.path.exists(access_log_path):
+            warnings.append(f"Access log file `{access_log_path}` does not exist (yet).")
+        elif not os.access(access_log_path, os.R_OK):
+            warnings.append(f"Access log file `{access_log_path}` is not readable by this user.")
 
     colors = {}
     seen = set()
@@ -384,6 +398,7 @@ if submitted:
             'log_file': log_file,
             'max_log_file_size': int(max_log_file_size),
             'log_backup_count': int(log_backup_count),
+            'access_log_path': access_log_path,
         }
 
         changed = [
