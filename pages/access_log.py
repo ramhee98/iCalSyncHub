@@ -14,8 +14,8 @@ import config_io
 
 CONFIG_FILE = os.path.join(ROOT, 'config.ini')
 TOKENS_FILE = os.path.join(ROOT, 'user_tokens.txt')
+LABELS_FILE = os.path.join(ROOT, 'token_labels.json')
 RANGES = {'Last 24 hours': 1, 'Last 7 days': 7, 'Last 30 days': 30, 'Last 90 days': 90, 'Everything in the log': None}
-UNKNOWN_USER = '(unknown token)'
 
 st.set_page_config(
     page_title="Access Log — iCalSyncHub",
@@ -100,7 +100,6 @@ def load_hits(path, days, signature, tokens_mtime, columns):
     if not frame.empty:
         # Log lines carry their own offset; show everything in the server's local time.
         frame['time'] = pd.to_datetime(frame['time'], utc=True).dt.tz_convert(None) + _utc_offset()
-        frame['username'] = frame['username'].replace('', UNKNOWN_USER)
     return frame, errors
 
 
@@ -187,8 +186,30 @@ def ago(moment):
     return f'{seconds // 86400}d ago'
 
 
-known = hits[hits['username'] != UNKNOWN_USER] if not hits.empty else hits
-unknown = hits[hits['username'] == UNKNOWN_USER] if not hits.empty else hits
+token_labels = access_stats.load_token_labels(LABELS_FILE)
+
+
+def unknown_name(token):
+    """How a token that is not in user_tokens.txt is shown: its given name, or a prefix.
+
+    Only a prefix of the token is ever shown: a full token is a working link if it is still live.
+    """
+    label = token_labels.get(token)
+    return f'{label.name} (unknown token)' if label and label.name else f'(unknown token {token[:8]}…)'
+
+
+all_unknown = hits
+ignored_tokens = {token for token, label in token_labels.items() if label.ignored and token not in token_users}
+if not hits.empty:
+    is_known = hits['token'].isin(token_users.keys())
+    hits.loc[~is_known, 'username'] = hits.loc[~is_known, 'token'].map(unknown_name)
+    # Ignored tokens stay listed under Unknown tokens (to un-ignore them) but are
+    # left out of every figure.
+    all_unknown = hits[~is_known]
+    hits = hits[~hits['token'].isin(ignored_tokens)]
+known = hits[hits['token'].isin(token_users.keys())] if not hits.empty else hits
+unknown = hits[~hits['token'].isin(token_users.keys())] if not hits.empty else hits
+unknown_names = set(unknown['username']) if not unknown.empty else set()
 active_users = {name for name, exp in token_users.values() if expiry_label(exp) == 'active'}
 seen_users = set(known['username']) if not known.empty else set()
 silent_users = sorted(active_users - seen_users, key=str.lower)
@@ -252,8 +273,80 @@ if silent_users:
         + ". Their calendar may never have been subscribed, or the subscription was removed."
     )
 
+# ── Unknown tokens ───────────────────────────────────────────────────────────
+def render_unknown_tokens():
+    for message in st.session_state.pop('labels_flash', []):
+        st.success(message)
+
+    if not all_unknown.empty:
+        st.write("## Unknown tokens")
+        st.caption(
+            "Requests for tokens that are not in user_tokens.txt, usually removed users whose "
+            "calendar app still polls. A 404 here means the link is already dead. "
+            "Give a token a name to recognise it in the chart and the tables above, "
+            "or tick Ignore to leave it out of every figure on this page."
+        )
+        summary = (
+            all_unknown.groupby('token')
+            .agg(requests=('time', 'size'), last=('time', 'max'),
+                 statuses=('status', lambda s: ', '.join(str(x) for x in sorted(set(s)))),
+                 clients=('client', distinct),
+                 **({'countries': ('country', distinct)} if show_countries else {}))
+            .sort_values('last', ascending=False)
+        )
+        summary.insert(0, 'ignored', summary.index.isin(ignored_tokens))
+        summary = summary.sort_values(['ignored', 'last'], ascending=[True, False])
+        # The full token stays in the (hidden) index so a name can be saved for it;
+        # only a prefix is shown.
+        summary.insert(0, 'name', [token_labels[t].name if t in token_labels else '' for t in summary.index])
+        summary.insert(0, 'prefix', summary.index.str[:8] + '…')
+        with st.form('token_labels'):
+            edited = st.data_editor(
+                summary,
+                hide_index=True,
+                width="stretch",
+                disabled=[c for c in summary.columns if c not in ('name', 'ignored')],
+                column_order=['prefix', 'name', 'ignored'] + [c for c in summary.columns if c not in ('prefix', 'name', 'ignored')],
+                column_config={
+                    'prefix': 'Token',
+                    'name': st.column_config.TextColumn('Name', help='Leave empty to remove the name', max_chars=60),
+                    'ignored': st.column_config.CheckboxColumn('Ignore', help='Leave this token out of every figure on this page'),
+                    'requests': 'Requests',
+                    'last': st.column_config.DatetimeColumn('Last request', format='YYYY-MM-DD HH:mm'),
+                    'statuses': 'Statuses',
+                    'clients': 'Clients',
+                    'countries': 'Countries',
+                },
+                key='token_labels_editor',
+            )
+            save_names = st.form_submit_button("Save")
+        if ignored_tokens & set(summary.index):
+            st.caption(f"{len(ignored_tokens & set(summary.index))} ignored token(s) are left out of all figures above.")
+        if save_names:
+            labels = dict(token_labels)
+            for token, row in edited.iterrows():
+                # A cleared cell can come back as None or NaN.
+                name = '' if pd.isna(row['name']) else str(row['name']).strip()
+                labels[token] = access_stats.TokenLabel(name, bool(row['ignored']))
+            empty = access_stats.TokenLabel('', False)
+            changed = {t for t in set(labels) | set(token_labels) if labels.get(t, empty) != token_labels.get(t, empty)}
+            if not changed:
+                st.info("No changes to save.")
+            else:
+                try:
+                    access_stats.save_token_labels(LABELS_FILE, labels)
+                except OSError as e:
+                    st.error(f"Could not save the names: {e}")
+                else:
+                    st.session_state['labels_flash'] = [f"Saved changes to {len(changed)} token(s)."]
+                    st.rerun()
+
+
+
 if hits.empty:
     st.info(f"No calendar requests found in `{log_path}` for this range.")
+    # Still list the unknown tokens: if all of them are ignored, this is where they are un-ignored.
+    render_unknown_tokens()
     st.stop()
 
 # ── Requests over time ───────────────────────────────────────────────────────
@@ -304,7 +397,7 @@ if show_countries:
 
 # ── Recent requests for one user ─────────────────────────────────────────────
 st.write("## Requests by user")
-choices = sorted(set(hits['username']), key=lambda name: (name == UNKNOWN_USER, name.lower()))
+choices = sorted(set(hits['username']), key=lambda name: (name in unknown_names, name.lower()))
 chosen = st.selectbox("User", choices)
 user_hits = hits[hits['username'] == chosen]
 
@@ -355,27 +448,4 @@ st.dataframe(
 if len(recent) == 500:
     st.caption("Showing the latest 500 requests.")
 
-# ── Unknown tokens ───────────────────────────────────────────────────────────
-if not unknown.empty:
-    st.write("## Unknown tokens")
-    st.caption(
-        "Requests for tokens that are not in user_tokens.txt, usually removed users whose "
-        "calendar app still polls. A 404 here means the link is already dead."
-    )
-    summary = (
-        unknown.groupby('token')
-        .agg(requests=('time', 'size'), last=('time', 'max'),
-             statuses=('status', lambda s: ', '.join(str(x) for x in sorted(set(s)))),
-             clients=('client', distinct),
-             **({'countries': ('country', distinct)} if show_countries else {}))
-        .sort_values('last', ascending=False)
-        .reset_index()
-    )
-    # Only a prefix: a full token in the UI is a working link if it is still live.
-    summary['token'] = summary['token'].str[:8] + '…'
-    st.dataframe(
-        summary,
-        hide_index=True,
-        width="stretch",
-        column_config={'last': st.column_config.DatetimeColumn('Last request', format='YYYY-MM-DD HH:mm')},
-    )
+render_unknown_tokens()

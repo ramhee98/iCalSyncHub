@@ -285,7 +285,7 @@ The page shows:
 - **Per user**: last access, subscription polls, viewer visits, the calendar apps in use, failed requests, the number of distinct addresses, the last IP (or network, when full addresses are off) and, with a GeoIP database, the countries. Users with an active token and no requests in the selected range are listed in a warning.
 - **Requests per day**, stacked by user, plus a breakdown by client, by request type and, with a GeoIP database, by country.
 - **Requests by user**: every IP address (or network, when full addresses are off) that one user's calendar was fetched from, with country, request count, first and last seen and clients, followed by that user's latest requests.
-- **Unknown tokens**: requests for tokens that are not in `user_tokens.txt`, usually removed users whose calendar app still polls. Only the first 8 characters of these tokens are shown.
+- **Unknown tokens**: requests for tokens that are not in `user_tokens.txt`, usually removed users whose calendar app still polls. Only the first 8 characters of these tokens are shown. You can give each one a **Name**, which is then shown instead of the token prefix everywhere on the page, or tick **Ignore** to leave it out of every figure; ignored tokens stay listed here so they can be un-ignored. Both are saved in `token_labels.json` next to `user_tokens.txt` (gitignored, as it holds the full tokens).
 
 Keep in mind:
 - **A request is a poll, not someone looking.** Calendar apps refresh subscriptions on their own schedule: Google Calendar every 8 to 24 hours from Google's servers (so the address is Google's, not the user's), and Apple and Outlook from each device.

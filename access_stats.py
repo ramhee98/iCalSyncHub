@@ -12,8 +12,10 @@ Nothing here depends on Streamlit, so the parsing can be tested on its own.
 import glob
 import gzip
 import ipaddress
+import json
 import os
 import re
+import tempfile
 from collections import namedtuple
 from datetime import datetime
 from urllib.parse import unquote, urlsplit
@@ -154,6 +156,53 @@ def load_token_users(tokens_file):
             expiration, _level = detail_levels.split_token_rest(parts[2] if len(parts) > 2 else '')
             users[parts[1]] = (parts[0], expiration)
     return users
+
+
+TokenLabel = namedtuple('TokenLabel', 'name ignored')
+
+
+def load_token_labels(labels_file):
+    """Map token -> TokenLabel(name, ignored) for tokens that are not in user_tokens.txt.
+
+    Set on the Access Log page to tell unknown tokens apart (e.g. a removed
+    user whose calendar app still polls) or to leave them out of the figures.
+    The file is JSON: {"<token>": {"name": "...", "ignored": false}, ...}.
+    """
+    try:
+        with open(labels_file, 'r') as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    labels = {}
+    for token, entry in data.items():
+        if not isinstance(entry, dict):
+            continue
+        label = TokenLabel(str(entry.get('name') or '').strip(), entry.get('ignored') is True)
+        if label.name or label.ignored:
+            labels[str(token)] = label
+    return labels
+
+
+def save_token_labels(labels_file, labels):
+    """Write the token labels via a temporary file, dropping entries with no name that are not ignored."""
+    data = {
+        token: {'name': label.name.strip(), 'ignored': bool(label.ignored)}
+        for token, label in sorted(labels.items())
+        if label.name.strip() or label.ignored
+    }
+    directory = os.path.dirname(os.path.abspath(labels_file))
+    fd, tmp_path = tempfile.mkstemp(dir=directory, prefix='.token_labels_', suffix='.tmp')
+    try:
+        with os.fdopen(fd, 'w') as f:
+            json.dump(data, f, indent=2, ensure_ascii=False)
+            f.write('\n')
+        os.replace(tmp_path, labels_file)
+    except Exception:
+        if os.path.exists(tmp_path):
+            os.remove(tmp_path)
+        raise
 
 
 def _token_of(target):
