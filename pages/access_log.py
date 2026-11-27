@@ -82,7 +82,10 @@ def _file_signature(paths):
 
 
 @st.cache_data(show_spinner="Reading the access log…", max_entries=8)
-def load_hits(path, days, _signature, tokens_mtime):
+def load_hits(path, days, signature, tokens_mtime):
+    # `signature` and `tokens_mtime` are unused in the body but are part of the
+    # cache key, so a write to the log or user_tokens.txt reloads. Their names must
+    # not start with "_": st.cache_data leaves such arguments out of the key.
     token_users = access_stats.load_token_users(TOKENS_FILE)
     since = datetime.now(timezone.utc) - timedelta(days=days) if days else None
     hits, errors = access_stats.read_hits(path, token_users, since)
