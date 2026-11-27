@@ -14,7 +14,7 @@ iCalSyncHub is a lightweight Python tool with a Streamlit web interface that mer
 - **Settings Page**: A dedicated Streamlit page for editing every `config.ini` setting from the browser — output paths, sync schedule, event handling, logging, and the event colour map — and the calendar sources in `calendar_urls.txt`, with validation before anything is written. The comments in both files are preserved on save.
 - **Raw Calendar Output**: Alongside the merged calendar, a `filename_raw` copy is written in which every event keeps its original `SUMMARY`, i.e. the per-URL custom summaries are not applied.
 - **Sync Health Dashboard**: A dedicated Streamlit page showing per-source fetch status (success/failure, response time, event count), summary metrics, failure alerts, and sync history charts (duration, events, source status over time).
-- **Access Log**: A Streamlit page that reads the web server's access log and shows, per user, when their calendar was last fetched, how often, and from which app (Google Calendar, Apple Calendar, Outlook, browser, …). It also lists active users who never fetched it and removed tokens that something still polls. See [Access log](#access-log).
+- **Access Log**: A Streamlit page that reads the web server's access log and shows, per user, when their calendar was last fetched, how often, and from which app (Google Calendar, Apple Calendar, Outlook, browser, …), optionally with every IP address and its country. It also lists active users who never fetched it and removed tokens that something still polls. See [Access log](#access-log).
 - **Error Handling**: Resilient to network errors or invalid calendar formats.
 
 ## Token Management
@@ -53,11 +53,12 @@ source .venv/bin/activate
   - `icalendar`
   - `pytz`
   - `streamlit`
+  - `maxminddb` (optional: countries on the Access Log page)
 
 Install the dependencies manually using pip if needed:
 
 ```bash
-pip install requests icalendar pytz streamlit
+pip install requests icalendar pytz streamlit maxminddb
 ```
 
 
@@ -262,16 +263,34 @@ CustomLog ${APACHE_LOG_DIR}/icalsync_access.log combined env=icalsync
 
 **3. Give the Streamlit user read access.** On Debian and Ubuntu, logs belong to the `adm` group: `sudo usermod -aG adm <user>`, then restart Streamlit.
 
+**4. Optional: IP addresses and countries.** Both are off by default and set under **Logging** on the Settings page.
+- **Show full IP addresses** (`access_log_show_ips`): when off, the page only shows the network part of each address.
+- **GeoIP country database** (`geoip_database`): a local `.mmdb` file used to look up the country of each address. Lookups stay on the server; no address is sent anywhere. The free [DB-IP IP to Country Lite](https://db-ip.com/db/download/ip-to-country-lite) database needs no account (it is licensed CC BY 4.0, which asks for attribution to DB-IP when the data is shown publicly). MaxMind's GeoLite2-Country works too, but needs a free account. It also needs the `maxminddb` package (`.venv/bin/pip install maxminddb`, already included by `install.sh`). To download DB-IP Lite and refresh it monthly:
+
+  ```bash
+  sudo mkdir -p /var/lib/geoip
+  curl -fsSL "https://download.db-ip.com/free/dbip-country-lite-$(date +%Y-%m).mmdb.gz" \
+    | gunzip | sudo tee /var/lib/geoip/dbip-country-lite.mmdb > /dev/null
+  ```
+
+  To refresh it on the 2nd of each month, add this to root's crontab (`sudo crontab -e`). Cron treats `%` as a line break, so it is escaped:
+
+  ```
+  0 4 2 * * curl -fsSL "https://download.db-ip.com/free/dbip-country-lite-$(date +\%Y-\%m).mmdb.gz" | gunzip > /var/lib/geoip/dbip-country-lite.mmdb.tmp && mv /var/lib/geoip/dbip-country-lite.mmdb.tmp /var/lib/geoip/dbip-country-lite.mmdb
+  ```
+
+  The page reopens the file when it changes.
+
 The page shows:
-- **Per user**: last access, subscription polls, viewer visits, the calendar apps in use, failed requests and the last IP address and network. Users with an active token and no requests in the selected range are listed in a warning.
-- **Requests per day**, stacked by user, plus a breakdown by client and by request type.
-- **Requests by user**: the latest requests of one user, with status, IP address, network and user agent.
+- **Per user**: last access, subscription polls, viewer visits, the calendar apps in use, failed requests, the number of distinct addresses, the last network (and the last IP when full addresses are on) and, with a GeoIP database, the countries. Users with an active token and no requests in the selected range are listed in a warning.
+- **Requests per day**, stacked by user, plus a breakdown by client, by request type and, with a GeoIP database, by country.
+- **Requests by user**: every IP address (or network, when full addresses are off) that one user's calendar was fetched from, with country, request count, first and last seen and clients, followed by that user's latest requests.
 - **Unknown tokens**: requests for tokens that are not in `user_tokens.txt`, usually removed users whose calendar app still polls. Only the first 8 characters of these tokens are shown.
 
 Keep in mind:
 - **A request is a poll, not someone looking.** Calendar apps refresh subscriptions on their own schedule: Google Calendar every 8 to 24 hours from Google's servers (so the address is Google's, not the user's), and Apple and Outlook from each device.
 - **The viewer page loads the `.ics` file too.** Those requests are recognised by their `Referer` and hidden by default, so each viewer visit counts once. A toggle on the page includes them.
-- **Privacy:** IP addresses are personal data. The page shows them in full, next to the network part (IPv4 `/24`, IPv6 `/48`), so keep the Streamlit app behind authentication. The page stores nothing itself; how long the addresses are kept depends on the web server's log rotation.
+- **Privacy:** IP addresses are personal data. By default the page shows only the network part (IPv4 `/24`, IPv6 `/48`). If you turn on full addresses, keep the Streamlit app behind authentication. The page stores nothing itself; how long the addresses are kept depends on the web server's log rotation.
 
 ### Automation of Expired Token Cleanup
 
@@ -309,6 +328,8 @@ The `config.ini` file contains the following settings:
 - **`max_log_file_size`**: Maximum size of a single log file in MB before rotation. Default is `10`.
 - **`log_backup_count`**: Number of backup log files to keep after rotation. Default is `5`.
 - **`access_log_path`**: Optional. The web server's access log (combined format) read by the Access Log page. Leave it blank to turn the page off. See [Access log](#access-log).
+- **`access_log_show_ips`**: `true` shows full client IP addresses on the Access Log page; `false` (default) shows only the network part.
+- **`geoip_database`**: Optional. Path to a local DB-IP Country Lite or GeoLite2-Country `.mmdb` file used to show countries on the Access Log page. Leave it blank to hide countries.
 
 The `[colors]` section allows optional per-summary event color mappings for the HTML viewer:
 

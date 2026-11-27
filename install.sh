@@ -13,7 +13,7 @@ echo "Upgrading pip..."
 pip install --upgrade pip
 
 echo "Installing required Python packages..."
-pip install requests icalendar pytz streamlit
+pip install requests icalendar pytz streamlit maxminddb
 
 # Create config.ini from template if missing
 if [ ! -f config.ini ]; then

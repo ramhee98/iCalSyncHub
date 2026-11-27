@@ -260,6 +260,17 @@ with st.form("settings_form"):
             value=text_of('access_log_path', ''),
             help="The web server's access log (combined format) for the Access Log page. Leave blank to turn it off.",
         )
+        access_log_show_ips = st.toggle(
+            "Show full IP addresses on the Access Log page",
+            value=bool_of('access_log_show_ips', False),
+            help="Off: only the network is shown (IPv4 /24, IPv6 /48).",
+        )
+        geoip_database = st.text_input(
+            "GeoIP country database (.mmdb)",
+            value=text_of('geoip_database', ''),
+            help="Local DB-IP Country Lite or MaxMind GeoLite2-Country file, used to show countries. "
+                 "Leave blank to hide countries.",
+        )
 
     with tab_colors:
         st.caption(
@@ -293,6 +304,7 @@ if submitted:
     filename_raw = filename_raw.strip()
     log_file = log_file.strip()
     access_log_path = access_log_path.strip()
+    geoip_database = geoip_database.strip()
 
     if not output_path:
         errors.append("Output directory must not be empty.")
@@ -338,6 +350,18 @@ if submitted:
             warnings.append(f"Access log file `{access_log_path}` does not exist (yet).")
         elif not os.access(access_log_path, os.R_OK):
             warnings.append(f"Access log file `{access_log_path}` is not readable by this user.")
+
+    if geoip_database:
+        if os.path.isdir(geoip_database):
+            errors.append(f"GeoIP database `{geoip_database}` is a directory.")
+        elif not os.path.exists(geoip_database):
+            warnings.append(f"GeoIP database `{geoip_database}` does not exist (yet).")
+        elif not os.access(geoip_database, os.R_OK):
+            warnings.append(f"GeoIP database `{geoip_database}` is not readable by this user.")
+        try:
+            import maxminddb  # noqa: F401
+        except ImportError:
+            warnings.append("Countries need the `maxminddb` package: `.venv/bin/pip install maxminddb`.")
 
     colors = {}
     seen = set()
@@ -399,6 +423,8 @@ if submitted:
             'max_log_file_size': int(max_log_file_size),
             'log_backup_count': int(log_backup_count),
             'access_log_path': access_log_path,
+            'access_log_show_ips': str(access_log_show_ips).lower(),
+            'geoip_database': geoip_database,
         }
 
         changed = [

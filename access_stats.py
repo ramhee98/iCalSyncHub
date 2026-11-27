@@ -92,6 +92,55 @@ def anonymize_ip(addr):
     return str(ipaddress.ip_network(f'{ip}/{prefix}', strict=False).network_address) + f'/{prefix}'
 
 
+LOCAL_NETWORK = '🏠 Local network'
+UNKNOWN_COUNTRY = '❔ Unknown'
+
+
+def _flag(iso_code):
+    """The flag emoji for a two-letter country code, e.g. CH -> 🇨🇭."""
+    if len(iso_code) != 2 or not iso_code.isalpha():
+        return ''
+    return ''.join(chr(0x1F1E6 + ord(c) - ord('A')) for c in iso_code.upper())
+
+
+def country_lookup(db_path):
+    """A function mapping an address to a country label, from a local .mmdb file.
+
+    Works with the free DB-IP "IP to Country Lite" database and MaxMind's
+    GeoLite2-Country, which share a layout. The lookup is offline: no address
+    leaves the server. Raises ImportError if the maxminddb package is missing
+    and OSError/ValueError if the file cannot be opened.
+    """
+    import maxminddb  # optional dependency, only needed for countries
+
+    reader = maxminddb.open_database(db_path)
+    cache = {}
+
+    def lookup(addr):
+        if addr in cache:
+            return cache[addr]
+        try:
+            ip = ipaddress.ip_address(addr)
+        except ValueError:
+            label = UNKNOWN_COUNTRY
+        else:
+            if ip.is_private or ip.is_loopback or ip.is_link_local:
+                label = LOCAL_NETWORK
+            else:
+                try:
+                    record = reader.get(str(ip)) or {}
+                except ValueError:
+                    record = {}
+                country = record.get('country') or record.get('registered_country') or {}
+                code = country.get('iso_code', '')
+                name = (country.get('names') or {}).get('en') or code
+                label = f'{_flag(code)} {name}'.strip() if name else UNKNOWN_COUNTRY
+        cache[addr] = label
+        return label
+
+    return lookup
+
+
 def load_token_users(tokens_file):
     """Map token -> (username, expiration) from user_tokens.txt."""
     users = {}
