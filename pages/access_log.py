@@ -220,9 +220,8 @@ for token, (username, expiration) in token_users.items():
         'Failed': int((mine['status'] >= 400).sum()) if not mine.empty else 0,
         f'{ADDR_LABEL}s': mine[ADDR_COL].nunique() if not mine.empty else 0,
     }
-    if show_ips:
-        row['Last IP'] = latest['addr'] if latest is not None else ''
-    row['Last network'] = latest['network'] if latest is not None else ''
+    # The network is only a masked form of the IP, so show one or the other.
+    row[f'Last {ADDR_LABEL}' if show_ips else 'Last network'] = latest[ADDR_COL] if latest is not None else ''
     if show_countries:
         row['Countries'] = distinct(mine['country']) if not mine.empty else ''
     rows.append(row)
@@ -335,7 +334,7 @@ if not show_ips:
     st.caption("Full IP addresses are hidden. Turn them on under Settings → Logging.")
 
 st.write("#### Requests")
-columns = ['time', 'kind', 'status', 'client'] + (['addr'] if show_ips else []) + ['network']
+columns = ['time', 'kind', 'status', 'client', ADDR_COL]
 columns += (['country'] if show_countries else []) + ['agent']
 recent = user_hits.sort_values('time', ascending=False).head(500)
 st.dataframe(

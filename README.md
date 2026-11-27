@@ -264,7 +264,7 @@ CustomLog ${APACHE_LOG_DIR}/icalsync_access.log combined env=icalsync
 **3. Give the Streamlit user read access.** On Debian and Ubuntu, logs belong to the `adm` group: `sudo usermod -aG adm <user>`, then restart Streamlit.
 
 **4. Optional: IP addresses and countries.** Both are off by default and set under **Logging** on the Settings page.
-- **Show full IP addresses** (`access_log_show_ips`): when off, the page only shows the network part of each address.
+- **Show full IP addresses** (`access_log_show_ips`): when on, the page shows the full address instead of the network part.
 - **GeoIP country database** (`geoip_database`): a local `.mmdb` file used to look up the country of each address. Lookups stay on the server; no address is sent anywhere. The free [DB-IP IP to Country Lite](https://db-ip.com/db/download/ip-to-country-lite) database needs no account (it is licensed CC BY 4.0, which asks for attribution to DB-IP when the data is shown publicly). MaxMind's GeoLite2-Country works too, but needs a free account. It also needs the `maxminddb` package (`.venv/bin/pip install maxminddb`, already included by `install.sh`). To download DB-IP Lite and refresh it monthly:
 
   ```bash
@@ -282,7 +282,7 @@ CustomLog ${APACHE_LOG_DIR}/icalsync_access.log combined env=icalsync
   The page reopens the file when it changes.
 
 The page shows:
-- **Per user**: last access, subscription polls, viewer visits, the calendar apps in use, failed requests, the number of distinct addresses, the last network (and the last IP when full addresses are on) and, with a GeoIP database, the countries. Users with an active token and no requests in the selected range are listed in a warning.
+- **Per user**: last access, subscription polls, viewer visits, the calendar apps in use, failed requests, the number of distinct addresses, the last IP (or network, when full addresses are off) and, with a GeoIP database, the countries. Users with an active token and no requests in the selected range are listed in a warning.
 - **Requests per day**, stacked by user, plus a breakdown by client, by request type and, with a GeoIP database, by country.
 - **Requests by user**: every IP address (or network, when full addresses are off) that one user's calendar was fetched from, with country, request count, first and last seen and clients, followed by that user's latest requests.
 - **Unknown tokens**: requests for tokens that are not in `user_tokens.txt`, usually removed users whose calendar app still polls. Only the first 8 characters of these tokens are shown.
