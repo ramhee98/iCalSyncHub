@@ -1,5 +1,6 @@
 import os
 import copy
+import hashlib
 import time
 import json
 import secrets
@@ -13,6 +14,7 @@ import logging
 from logging.handlers import RotatingFileHandler
 from collections import namedtuple
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 from urllib.parse import urlparse, urlunparse, quote, unquote
 import re
 import string
@@ -213,6 +215,85 @@ def write_file_atomic(path, text, mode=None):
         if os.path.exists(tmp_path):
             os.remove(tmp_path)
         raise
+
+
+# How long a cached copy may stand in for a source that cannot be fetched.
+# 0 means no limit.
+DEFAULT_MAX_STALE_HOURS = 168
+
+
+def source_cache_path(url):
+    """Where the last good copy of `url` is kept.
+
+    The file is named after a hash of the URL: calendar URLs often embed a
+    secret key, which must not end up in a directory listing.
+    """
+    return os.path.join(SOURCE_CACHE_DIR, f"{hashlib.sha256(url.encode('utf-8')).hexdigest()}.ics")
+
+
+def write_source_cache(url, calendar_data):
+    """Keep `calendar_data`, a payload that just parsed cleanly, as the fallback for `url`.
+
+    Best effort: a cache that cannot be written must never fail the sync. The
+    copy holds full event details, so it is private to the sync's user.
+    """
+    try:
+        os.makedirs(SOURCE_CACHE_DIR, mode=0o700, exist_ok=True)
+        write_file_atomic(source_cache_path(url), calendar_data, mode=0o600)
+    except OSError as e:
+        logger.warning(f"Could not cache a calendar source: {e}")
+
+
+def read_source_cache(url, max_stale_hours=DEFAULT_MAX_STALE_HOURS):
+    """Return (calendar_data, cached_at) for the last good copy of `url`, or None.
+
+    None also covers a copy older than `max_stale_hours`, so that a source that
+    was deleted for good does not keep its events alive indefinitely.
+    """
+    path = source_cache_path(url)
+    try:
+        cached_at = datetime.fromtimestamp(os.stat(path).st_mtime)
+        with open(path, 'r', encoding='utf-8', newline='') as f:
+            calendar_data = f.read()
+    except FileNotFoundError:
+        return None
+    except (OSError, UnicodeDecodeError) as e:
+        logger.warning(f"Could not read a cached calendar source: {e}")
+        return None
+    if max_stale_hours > 0 and datetime.now() - cached_at > timedelta(hours=max_stale_hours):
+        logger.warning(
+            f"The cached copy from {cached_at:%Y-%m-%d %H:%M:%S} is older than "
+            f"max_stale_hours ({max_stale_hours}); not using it.")
+        return None
+    return calendar_data, cached_at
+
+
+def prune_source_cache(urls):
+    """Delete cached copies of sources that are no longer listed.
+
+    Each copy holds private event data, and nothing else would ever remove it.
+    """
+    keep = {os.path.basename(source_cache_path(url)) for url in urls}
+    try:
+        names = os.listdir(SOURCE_CACHE_DIR)
+    except FileNotFoundError:
+        return
+    for name in names:
+        # '.tmp' files are leftovers of a write that was interrupted.
+        if (name.endswith('.ics') and name not in keep) or name.endswith('.tmp'):
+            try:
+                os.remove(os.path.join(SOURCE_CACHE_DIR, name))
+                logger.info("Removed the cached copy of a source that is no longer listed.")
+            except OSError as e:
+                logger.warning(f"Could not remove cached calendar {name}: {e}")
+
+
+def parse_calendar(calendar_data):
+    """Parse an ICS payload, raising ValueError for anything that is not a calendar."""
+    calendar = icalendar.Calendar.from_ical(calendar_data)
+    if calendar.name != 'VCALENDAR':
+        raise ValueError("not an iCalendar document")
+    return calendar
 
 
 @measure_time(log_level='DEBUG')
@@ -500,13 +581,21 @@ CollectedSources = namedtuple(
 
 @measure_time(log_level='DEBUG')
 def collect_calendar_sources(calendar_entries, retries, delay, timeout, filter_by_date=False,
-                             past_days=14, future_months=2, *, show_details=False):
+                             past_days=14, future_months=2, *, show_details=False,
+                             max_stale_hours=DEFAULT_MAX_STALE_HOURS):
     """Fetch and parse every calendar source exactly once.
 
     This is the expensive half of a sync: it performs the HTTP requests, parses
     the ICS payloads, applies date filtering and the per-UID timezone overrides,
     and records timezone conflicts. The result can be rendered into any number
     of ICS variants by render_calendar() without refetching anything.
+
+    A source that cannot be loaded -- the request fails, or the answer is not
+    a calendar -- is served from the last copy that did load, so a short outage
+    at the provider does not make its events vanish from every subscription.
+    Such a source is reported with status ``stale`` (and counts as failed on
+    the health dashboard); one with no usable copy is reported as ``error`` and
+    contributes no events.
 
     Args:
         calendar_entries: Iterable of (url, custom_summary) tuples where custom_summary may be None.
@@ -517,11 +606,15 @@ def collect_calendar_sources(calendar_entries, retries, delay, timeout, filter_b
             here -- that is render_calendar()'s job.
             Keyword-only and defaulting to False so that omitting it degrades
             the conflict log rather than leaking event titles into it.
+        max_stale_hours: How old a cached copy may be and still stand in for a
+            failing source; 0 means no limit.
 
     Note:
         Date filtering happens at this stage because every variant currently
         shares one window. A per-variant window would instead belong in
         render_calendar(), with this stage collecting the widest range needed.
+        The cache stores the payload as fetched and the window is applied again
+        when it is used, so a cached copy is filtered against the current date.
 
     Returns:
         CollectedSources: the per-source events, plus source_stats and
@@ -544,6 +637,43 @@ def collect_calendar_sources(calendar_entries, retries, delay, timeout, filter_b
     tz_overrides = load_tz_overrides()
     titles_allowed = detail_levels.parse_level(show_details) != detail_levels.NONE
 
+    def ingest(calendar_data, url, into):
+        """Parse one payload into `into`, raising ValueError if it is not usable.
+
+        `into` is filled as it goes, so after a failure it holds whatever parsed
+        cleanly before it.
+        """
+        calendar = parse_calendar(calendar_data)
+        into.timezones = extract_timezones(calendar)
+        # TZIDs declared via VTIMEZONE in this source – treated as known.
+        source_tzids = {str(tz.get('TZID')) for tz in into.timezones}
+        for component in calendar.walk():
+            if component.name == "VEVENT":
+                into.total += 1
+
+                # Apply date filtering if enabled
+                if filter_by_date and not should_include_event(component, start_date, end_date):
+                    into.filtered += 1
+                    continue
+
+                # Order matters below: an override can give a floating
+                # event a timezone, which detect_event_timezone_issue()
+                # must see so it no longer reports the event as floating.
+                uid = str(component.get('UID', ''))
+                override = tz_overrides.get(uid)
+                if override and override.get('tzid'):
+                    apply_tz_override(component, override['tzid'])
+                issue = detect_event_timezone_issue(component, url, source_tzids)
+                if issue is not None:
+                    if not titles_allowed:
+                        issue['summary'] = get_availability_label(component)
+                    into.conflicts.append(issue)
+                normalize_event_timezone(component)
+                into.events.append(component)
+
+    def new_ingest():
+        return SimpleNamespace(timezones=[], events=[], conflicts=[], total=0, filtered=0)
+
     for url, custom_summary in calendar_entries:
         src_stat = {
             'url': url,
@@ -552,52 +682,55 @@ def collect_calendar_sources(calendar_entries, retries, delay, timeout, filter_b
             'response_time': 0.0,
             'event_count': 0,
             'error': None,
+            'cached_at': None,
         }
-        src_timezones = []
-        src_events = []
         fetch_start = time.time()
         calendar_data = fetch_calendar(url, retries, delay, timeout)
         src_stat['response_time'] = round(time.time() - fetch_start, 3)
+
+        result = new_ingest()
+        failure = None
         if calendar_data:
             try:
-                calendar = icalendar.Calendar.from_ical(calendar_data)
-                src_timezones = extract_timezones(calendar)
-                # TZIDs declared via VTIMEZONE in this source – treated as known.
-                source_tzids = {str(tz.get('TZID')) for tz in src_timezones}
-                for component in calendar.walk():
-                    if component.name == "VEVENT":
-                        total_events += 1
-
-                        # Apply date filtering if enabled
-                        if filter_by_date and not should_include_event(component, start_date, end_date):
-                            filtered_events += 1
-                            continue
-
-                        # Order matters below: an override can give a floating
-                        # event a timezone, which detect_event_timezone_issue()
-                        # must see so it no longer reports the event as floating.
-                        uid = str(component.get('UID', ''))
-                        override = tz_overrides.get(uid)
-                        if override and override.get('tzid'):
-                            apply_tz_override(component, override['tzid'])
-                        issue = detect_event_timezone_issue(component, url, source_tzids)
-                        if issue is not None:
-                            if not titles_allowed:
-                                issue['summary'] = get_availability_label(component)
-                            tz_conflicts.append(issue)
-                        normalize_event_timezone(component)
-                        src_events.append(component)
-                src_stat['status'] = 'ok'
-                src_stat['event_count'] = len(src_events)
+                ingest(calendar_data, url, result)
+                # Only a payload that went through completely becomes the
+                # fallback, so an HTML error page can never replace a good copy.
+                write_source_cache(url, calendar_data)
             except ValueError as e:
-                # Keep whatever parsed cleanly before the failure; the source is
-                # still reported as failed so the health dashboard flags it.
                 logger.error(f"Error parsing calendar from {url}: {e}")
-                src_stat['error'] = str(e)
+                failure = str(e)
         else:
-            src_stat['error'] = 'Failed to fetch after all retries'
+            failure = 'Failed to fetch after all retries'
+
+        if failure is None:
+            src_stat['status'] = 'ok'
+        else:
+            src_stat['error'] = failure
+            cached = read_source_cache(url, max_stale_hours)
+            if cached is not None:
+                cached_data, cached_at = cached
+                fallback = new_ingest()
+                try:
+                    ingest(cached_data, url, fallback)
+                except ValueError as e:
+                    logger.error(f"The cached copy of {url} is unusable: {e}")
+                else:
+                    result = fallback
+                    src_stat['status'] = 'stale'
+                    src_stat['cached_at'] = cached_at.isoformat(timespec='seconds')
+                    logger.warning(
+                        f"Using cached copy from {cached_at:%Y-%m-%d %H:%M:%S} for {url} ({failure}).")
+            # With no usable copy, keep whatever parsed cleanly before the
+            # failure; the source is still reported as failed so the health
+            # dashboard flags it.
+        if src_stat['status'] != 'error':
+            src_stat['event_count'] = len(result.events)
+
+        total_events += result.total
+        filtered_events += result.filtered
+        tz_conflicts.extend(result.conflicts)
         source_stats.append(src_stat)
-        sources.append(CollectedSource(url, custom_summary, src_timezones, src_events))
+        sources.append(CollectedSource(url, custom_summary, result.timezones, result.events))
 
     if filter_by_date:
         logger.info(f"Processed {total_events} events, filtered out {filtered_events}, kept {total_events - filtered_events}")
@@ -819,6 +952,7 @@ def remove_stale_companions(output_path, raw_output_path, show_details):
 
 SYNC_STATUS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'sync_status.json')
 TZ_OVERRIDES_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'tz_overrides.json')
+SOURCE_CACHE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'cache')
 MAX_HISTORY_ENTRIES = 50
 
 
@@ -940,6 +1074,7 @@ def sync_calendars(url_file_path, config, config_path, logger):
     filter_by_date = config.getboolean('settings', 'filter_by_date', fallback=False)
     past_days = int(config.get('settings', 'past_days', fallback=14))
     future_months = int(config.get('settings', 'future_months', fallback=2))
+    max_stale_hours = int(config.get('settings', 'max_stale_hours', fallback=DEFAULT_MAX_STALE_HOURS))
 
     logger.info(f"Output file: {os.path.basename(output_path)}")
     logger.info(f"Detail level: {show_details}")
@@ -983,46 +1118,67 @@ def sync_calendars(url_file_path, config, config_path, logger):
         remove_expired_symlinks()
         logger.info(f"Starting sync at {datetime.now()}")
         start_time = time.time()
+        files_written = True
         calendar_urls = load_urls(url_file_path)
         if not calendar_urls:
             logger.error("No valid calendar URLs found.")
+            files_written = False
         else:
             # Fetch and parse every source once, then render each ICS variant
             # from that single collection -- rendering never hits the network.
             collected = collect_calendar_sources(
                 calendar_urls, retries, delay, timeout,
                 filter_by_date, past_days, future_months, show_details=show_details,
+                max_stale_hours=max_stale_hours,
             )
             source_stats = collected.source_stats
             tz_conflicts = collected.tz_conflicts
+            prune_source_cache([url for url, _ in calendar_urls])
 
-            merged_calendar = render_calendar(collected, show_details)
-            save_calendar(merged_calendar, output_path)
-            validate_calendar(output_path)
-            # Every level below the global one gets a companion file, so per-user
-            # access can be limited without exposing more than that user may see.
-            for level in detail_levels.companion_levels(show_details):
-                companion_path = detail_levels.companion_path(output_path, level)
-                save_calendar(render_calendar(collected, level), companion_path)
-                validate_calendar(companion_path)
-                logger.info(f"{detail_levels.LABELS[level]} companion ICS saved: {os.path.basename(companion_path)}")
-            # Companion file that keeps each event's original SUMMARY, i.e. the
-            # per-URL custom summaries from calendar_urls.txt are not applied.
-            # Nothing references it yet; it just sits next to the main file.
-            raw_calendar = render_calendar(collected, show_details, use_custom_summary=False)
-            save_calendar(raw_calendar, raw_output_path)
-            validate_calendar(raw_output_path)
-            logger.info(f"Raw companion ICS saved: {os.path.basename(raw_output_path)}")
-            # Re-route per-user ICS symlinks so any change to global or per-user
-            # show_details is applied automatically on the next sync cycle.
-            ensure_all_user_ics_symlinks(output_path, show_details)
-            # Only now, with every link re-routed, drop companions the current
-            # level no longer produces (e.g. a _title file after going to 'none').
-            remove_stale_companions(output_path, raw_output_path, show_details)
+            stale = sum(1 for s in source_stats if s['status'] == 'stale')
+            if stale:
+                logger.warning(f"{stale} of {len(source_stats)} source(s) are served from a cached copy.")
+            # Rewriting the files from a collection in which nothing loaded would
+            # publish an empty calendar, and calendar apps then drop their events.
+            # Keep what is there; the health dashboard still records the failure.
+            if not any(s['status'] in ('ok', 'stale') for s in source_stats):
+                logger.error(
+                    f"None of the {len(source_stats)} calendar source(s) could be loaded and none has a "
+                    f"usable cached copy; leaving the existing ICS files untouched.")
+                files_written = False
+            else:
+                files_written = True
+                merged_calendar = render_calendar(collected, show_details)
+                save_calendar(merged_calendar, output_path)
+                validate_calendar(output_path)
+                # Every level below the global one gets a companion file, so per-user
+                # access can be limited without exposing more than that user may see.
+                for level in detail_levels.companion_levels(show_details):
+                    companion_path = detail_levels.companion_path(output_path, level)
+                    save_calendar(render_calendar(collected, level), companion_path)
+                    validate_calendar(companion_path)
+                    logger.info(f"{detail_levels.LABELS[level]} companion ICS saved: {os.path.basename(companion_path)}")
+                # Companion file that keeps each event's original SUMMARY, i.e. the
+                # per-URL custom summaries from calendar_urls.txt are not applied.
+                # Nothing references it yet; it just sits next to the main file.
+                raw_calendar = render_calendar(collected, show_details, use_custom_summary=False)
+                save_calendar(raw_calendar, raw_output_path)
+                validate_calendar(raw_output_path)
+                logger.info(f"Raw companion ICS saved: {os.path.basename(raw_output_path)}")
+                # Re-route per-user ICS symlinks so any change to global or per-user
+                # show_details is applied automatically on the next sync cycle.
+                ensure_all_user_ics_symlinks(output_path, show_details)
+                # Only now, with every link re-routed, drop companions the current
+                # level no longer produces (e.g. a _title file after going to 'none').
+                remove_stale_companions(output_path, raw_output_path, show_details)
             # Save sync status for the health dashboard
             sync_duration = round(time.time() - start_time, 3)
             save_sync_status(source_stats, sync_duration, tz_conflicts)
-        logger.info(f"Sync completed in {round(time.time() - start_time, 3)} seconds.")
+        elapsed = round(time.time() - start_time, 3)
+        if files_written:
+            logger.info(f"Sync completed in {elapsed} seconds.")
+        else:
+            logger.warning(f"Sync finished in {elapsed} seconds without updating any calendar file.")
 
         if sync_interval == 0:
             logger.info("Sync interval is 0. Ending after one sync.")

@@ -187,6 +187,14 @@ with st.form("settings_form"):
                 "HTTP timeout (s)", min_value=1, max_value=300,
                 value=int_of('timeout', 10),
             )
+        max_stale_hours = st.number_input(
+            "Keep a failed calendar's last copy for (hours)",
+            min_value=0, max_value=8760, step=24,
+            value=int_of('max_stale_hours', 168),
+            help="While a calendar cannot be loaded, its last good copy is used instead, so a short "
+                 "outage does not remove its events from the merged calendar. Once the copy is older "
+                 "than this, the calendar's events are dropped. 0 keeps the copy for as long as it fails.",
+        )
 
     with tab_events:
         current_level = detail_levels.parse_level(text_of('show_details', 'true'))
@@ -407,6 +415,7 @@ if submitted:
             'retries': int(retries),
             'delay': int(delay),
             'timeout': int(timeout),
+            'max_stale_hours': int(max_stale_hours),
             # Keep an existing true/false spelling when it already means the chosen level
             'show_details': (
                 text_of('show_details')

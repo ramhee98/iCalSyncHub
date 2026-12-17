@@ -23,3 +23,6 @@ __pycache__/
 # Ignore generated HTML viewer pages by default, but keep the template in the repo
 *.html
 !viewer_template.html
+
+# Last good copy of each calendar source (private event data)
+cache/

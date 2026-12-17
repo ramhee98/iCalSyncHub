@@ -15,7 +15,7 @@ iCalSyncHub is a lightweight Python tool with a Streamlit web interface that mer
 - **Raw Calendar Output**: Alongside the merged calendar, a `filename_raw` copy is written in which every event keeps its original `SUMMARY`, i.e. the per-URL custom summaries are not applied.
 - **Sync Health Dashboard**: A dedicated Streamlit page showing per-source fetch status (success/failure, response time, event count), summary metrics, failure alerts, and sync history charts (duration, events, source status over time).
 - **Access Log**: A Streamlit page that reads the web server's access log and shows, per user, when their calendar was last fetched, how often, and from which app (Google Calendar, Apple Calendar, Outlook, browser, …), optionally with every IP address and its country. It also lists active users who never fetched it and removed tokens that something still polls. See [Access log](#access-log).
-- **Error Handling**: Resilient to network errors or invalid calendar formats.
+- **Error Handling**: Resilient to network errors or invalid calendar formats. A source that cannot be loaded is served from its last good copy instead of disappearing from the calendar. See [When a calendar source fails](#when-a-calendar-source-fails).
 
 ## Token Management
 
@@ -202,6 +202,18 @@ python sync_calendars.py
 
 The program will fetch the specified calendars, merge their events, and save the result as an iCal file at the configured location. It will then periodically sync the calendars based on the specified interval.
 
+Every calendar file is written to a temporary file in the same folder first and then moved into place, so a web server never hands a calendar app a half-written file.
+
+#### When a calendar source fails
+
+A source can fail to load for a short time: the provider has an outage, DNS hiccups, or the URL answers with an HTML page instead of a calendar. Dropping its events from the merged file would make subscribers' calendar apps see them as deleted, and some apps then remove them locally until the next successful sync. So the sync handles it like this:
+
+- Every source that loads and parses is also kept in the `cache/` folder next to the scripts (named by a hash of the URL, readable only by the user running the sync). A payload that is not a calendar is never cached.
+- When a source fails, its last good copy is used instead, and the log says `Using cached copy from <time>`. The main file and the companion files (`_title`, `_anon`, raw) are all built from it, and the date range filter is applied to it as usual.
+- On the Sync Health page such a source is shown as **cached** (orange) and still counts as failed, with the error that caused it.
+- A copy is only used for `max_stale_hours` (default 168, i.e. 7 days; `0` = no limit), so a calendar that was deleted for good does not live on forever. After that its events are dropped, as they would be without the cache. A source you remove from `calendar_urls.txt` has its cached copy deleted on the next sync.
+- If **no** source could be loaded and none has a usable copy (for example on the very first run during an outage), no calendar file is touched: the previous files stay in place, the sync status is still recorded, and the log says so.
+
 
 ### 5. Manage user tokens and sharing (Streamlit app):
 
@@ -314,6 +326,7 @@ The `config.ini` file contains the following settings:
 - **`retries`**: Number of retry attempts if fetching a calendar fails.
 - **`delay`**: Time in seconds to wait between retry attempts.
 - **`timeout`**: Maximum time in seconds to wait for a response from a calendar URL.
+- **`max_stale_hours`**: How many hours the last successfully loaded copy of a calendar may stand in for it while it cannot be loaded. Default is `168` (7 days); `0` means no limit. See [When a calendar source fails](#when-a-calendar-source-fails).
 - **`show_details`**: The highest level of detail that is written, one of `all`, `title` or `none` (also editable on the Settings page). The older `true` (= `all`) and `false` (= `none`) still work. An unrecognised value is treated as `none` and logged as a warning. See [Detail levels](#detail-levels).
 - **`filter_by_date`**: Boolean. Set to `true` to enable date range filtering for events. When enabled, only events within the specified time window will be included in the merged calendar. Default is `false`.
 - **`past_days`**: Number of days in the past to include when `filter_by_date` is enabled. For example, `14` includes events from the past 14 days. Default is `14`.
@@ -352,6 +365,7 @@ sync_interval = 300
 retries = 3
 delay = 5
 timeout = 10
+max_stale_hours = 168
 show_details = all
 filter_by_date = false
 past_days = 14

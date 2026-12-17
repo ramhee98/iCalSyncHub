@@ -57,6 +57,8 @@ except Exception:
 sources = status.get('sources', [])
 ok_count = sum(1 for s in sources if s.get('status') == 'ok')
 fail_count = sum(1 for s in sources if s.get('status') != 'ok')
+# A stale source failed too, but its last good copy is still in the calendar.
+stale_count = sum(1 for s in sources if s.get('status') == 'stale')
 total_events = status.get('total_events', 0)
 sync_duration = status.get('sync_duration', 0)
 
@@ -65,7 +67,10 @@ mcol1.metric("Last Sync", last_sync_display)
 mcol1.caption(" · ".join(part for part in (last_sync_date, age_label) if part))
 mcol2.metric("Duration", f"{sync_duration:.2f}s")
 mcol3.metric("Total Events", total_events)
-mcol4.markdown(f"**Sources**  \n:green[{ok_count} OK] / :red[{fail_count} Failed]")
+mcol4.markdown(
+    f"**Sources**  \n:green[{ok_count} OK] / :red[{fail_count} Failed]"
+    + (f"  \n:orange[{stale_count} using a cached copy]" if stale_count else "")
+)
 
 # ── Per-source status table ──────────────────────────────────────────────────
 st.write("## Source Status")
@@ -83,6 +88,8 @@ if sources:
 
         if src_status == 'ok':
             status_icon = "🟢"
+        elif src_status == 'stale':
+            status_icon = "🟠"
         else:
             status_icon = "🔴"
 
@@ -92,14 +99,23 @@ if sources:
         col1.write(f"{status_icon} `{display_url}`{label}")
         col2.write(f"**{response_time:.2f}s**")
         col3.write(f"**{event_count}** events")
-        if error:
+        if src_status == 'stale':
+            cached_at = (src.get('cached_at') or '').replace('T', ' ')
+            col4.write(f":orange[cached copy from {cached_at}]")
+            if error:
+                col4.caption(error[:60])
+        elif error:
             col4.write(f":red[{error[:40]}]")
         else:
             col4.write(":green[OK]")
 
     # Failure alert
     if fail_count > 0:
-        st.warning(f"{fail_count} source(s) failed to fetch in the last sync cycle.")
+        message = f"{fail_count} source(s) failed to load in the last sync cycle."
+        if stale_count:
+            message += (f" {stale_count} of them are served from a cached copy; "
+                        "their events stay in the calendar until the copy gets too old (`max_stale_hours`).")
+        st.warning(message)
 else:
     st.info("No source data recorded.")
 
