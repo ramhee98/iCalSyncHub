@@ -2,6 +2,7 @@ import os
 import copy
 import time
 import json
+import tempfile
 import requests
 import config_io
 import detail_levels
@@ -172,6 +173,43 @@ def sanitize_url(url):
     return urlunparse((parsed_url.scheme, parsed_url.netloc, sanitized_path, parsed_url.params, parsed_url.query, parsed_url.fragment))
 
 
+def _current_umask():
+    mask = os.umask(0)
+    os.umask(mask)
+    return mask
+
+
+def write_file_atomic(path, text, mode=None):
+    """Replace `path` with `text` so a reader sees the old file or the new one, never half of it.
+
+    The text goes to a temporary file in the same directory (so the final
+    rename stays on one filesystem) and is moved over `path` with os.replace().
+    Writing straight into the served file would let a web server hand a
+    calendar app a truncated calendar while the write is still in progress.
+
+    The file keeps the mode of the one it replaces. A new file gets the mode
+    open() would have given it; mkstemp() would otherwise leave 0600, which a
+    web server running as another user could not read.
+    """
+    target = os.path.realpath(path)  # write through a symlink instead of replacing it
+    fd, tmp_path = tempfile.mkstemp(
+        dir=os.path.dirname(target), prefix=f".{os.path.basename(target)}.", suffix='.tmp')
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8', newline='') as f:
+            f.write(text)
+        if mode is None:
+            try:
+                mode = os.stat(target).st_mode & 0o7777
+            except FileNotFoundError:
+                mode = 0o666 & ~_current_umask()
+        os.chmod(tmp_path, mode)
+        os.replace(tmp_path, target)
+    except BaseException:
+        if os.path.exists(tmp_path):
+            os.remove(tmp_path)
+        raise
+
+
 @measure_time(log_level='DEBUG')
 def fetch_calendar(url, retries, delay, timeout):
     """Fetch an iCal calendar from a URL with retries and timeout."""
@@ -318,9 +356,7 @@ def derive_title_companion(main_path):
         calendar = icalendar.Calendar.from_ical(f.read())
     for event in calendar.walk('VEVENT'):
         strip_event_details(event)
-    tmp = f"{dest}.tmp"
-    save_calendar(calendar, tmp)
-    os.replace(tmp, dest)  # a reader never sees a half-written file
+    save_calendar(calendar, dest)  # atomic, so a reader never sees a half-written file
     return dest
 
 
@@ -635,7 +671,7 @@ def merge_calendars(calendar_entries, retries, delay, timeout, show_details, fil
 
 @measure_time(log_level='DEBUG')
 def save_calendar(calendar, output_path):
-    """Save the merged calendar to a file."""
+    """Save the merged calendar to a file, replacing any previous version in one step."""
     # Serialize the calendar
     ical_output = calendar.to_ical().decode('utf-8')
 
@@ -687,8 +723,7 @@ def save_calendar(calendar, output_path):
     ical_output = '\r\n'.join(folded_lines) + '\r\n'
 
     # Save the corrected data
-    with open(output_path, 'w') as f:
-        f.write(ical_output)
+    write_file_atomic(output_path, ical_output)
 
 
 @measure_time(log_level='DEBUG')
