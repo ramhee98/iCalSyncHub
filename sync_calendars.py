@@ -2,6 +2,7 @@ import os
 import copy
 import time
 import json
+import secrets
 import tempfile
 import requests
 import config_io
@@ -13,7 +14,6 @@ from logging.handlers import RotatingFileHandler
 from collections import namedtuple
 from datetime import datetime, timedelta
 from urllib.parse import urlparse, urlunparse, quote, unquote
-import random
 import re
 import string
 from pytz import UTC, all_timezones, timezone
@@ -108,8 +108,13 @@ def load_config(config_path):
 
 
 def generate_random_filename():
-    """Generate a random filename for the iCal file."""
-    return ''.join(random.choices(string.ascii_letters + string.digits, k=64)) + '.ics'
+    """Generate an unguessable filename for the iCal file.
+
+    The name is the only secret protecting the file, so it comes from the
+    secrets module, not random, whose output can be predicted.
+    """
+    alphabet = string.ascii_letters + string.digits
+    return ''.join(secrets.choice(alphabet) for _ in range(64)) + '.ics'
 
 
 def resolve_output_filename(config, config_path, key='filename'):

@@ -3,7 +3,7 @@ import streamlit.components.v1 as components
 import html as _html
 import os
 import shutil
-import random
+import secrets
 import string
 import configparser
 import logging
@@ -230,7 +230,10 @@ def get_domain():
     return config.get('settings', 'domain', fallback="").rstrip('/')
 
 def generate_token(length=64):
-    return ''.join(random.choices(string.ascii_letters + string.digits, k=length))
+    # The token is the only thing protecting a user's calendar link, so it must
+    # come from the secrets module: random's output can be predicted.
+    alphabet = string.ascii_letters + string.digits
+    return ''.join(secrets.choice(alphabet) for _ in range(length))
 
 from datetime import datetime, timedelta
 
