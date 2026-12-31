@@ -651,18 +651,17 @@ def collect_calendar_sources(calendar_entries, retries, delay, timeout, filter_b
             if component.name == "VEVENT":
                 into.total += 1
 
-                # Apply date filtering if enabled
-                if filter_by_date and not should_include_event(component, start_date, end_date):
-                    into.filtered += 1
-                    continue
-
-                # Order matters below: an override can give a floating
-                # event a timezone, which detect_event_timezone_issue()
-                # must see so it no longer reports the event as floating.
+                # Apply the override before filtering and conflict detection.
+                # Otherwise the date filter treats floating times as UTC.
                 uid = str(component.get('UID', ''))
                 override = tz_overrides.get(uid)
                 if override and override.get('tzid'):
                     apply_tz_override(component, override['tzid'])
+
+                if filter_by_date and not should_include_event(component, start_date, end_date):
+                    into.filtered += 1
+                    continue
+
                 issue = detect_event_timezone_issue(component, url, source_tzids)
                 if issue is not None:
                     if not titles_allowed:
