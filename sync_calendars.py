@@ -638,7 +638,7 @@ def collect_calendar_sources(calendar_entries, retries, delay, timeout, filter_b
     titles_allowed = detail_levels.parse_level(show_details) != detail_levels.NONE
 
     def ingest(calendar_data, url, into):
-        """Parse one payload into `into`, raising ValueError if it is not usable.
+        """Parse one payload into `into`, raising an exception if it is not usable.
 
         `into` is filled as it goes, so after a failure it holds whatever parsed
         cleanly before it.
@@ -695,9 +695,12 @@ def collect_calendar_sources(calendar_entries, retries, delay, timeout, filter_b
                 # Only a payload that went through completely becomes the
                 # fallback, so an HTML error page can never replace a good copy.
                 write_source_cache(url, calendar_data)
-            except ValueError as e:
-                logger.error(f"Error parsing calendar from {url}: {e}")
-                failure = str(e)
+            except Exception as e:
+                # Feeds are untrusted input and malformed ones raise more than
+                # ValueError (duplicate properties, out-of-range dates, ...).
+                # One bad source must not stop the sync for all the others.
+                logger.error(f"Error parsing calendar from {url}: {type(e).__name__}: {e}")
+                failure = str(e) or type(e).__name__
         else:
             failure = 'Failed to fetch after all retries'
 
@@ -711,8 +714,8 @@ def collect_calendar_sources(calendar_entries, retries, delay, timeout, filter_b
                 fallback = new_ingest()
                 try:
                     ingest(cached_data, url, fallback)
-                except ValueError as e:
-                    logger.error(f"The cached copy of {url} is unusable: {e}")
+                except Exception as e:
+                    logger.error(f"The cached copy of {url} is unusable: {type(e).__name__}: {e}")
                 else:
                     result = fallback
                     src_stat['status'] = 'stale'
